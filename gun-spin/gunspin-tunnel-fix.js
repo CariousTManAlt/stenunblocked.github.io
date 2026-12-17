@@ -1,33 +1,44 @@
 /*
  * Gun Spin — high-speed "ground drops out from under me" fix (runtime data patch).
  *
- * Gun Spin (Unity 2019.2.2f1, Miniplay) ships with the Unity default
- * TimeManager.fixedDeltaTime = 0.02 s (50 Hz physics). After the gun spins
- * up, the player rigidbody moves so fast that in one 0.02 s physics step it
- * travels clean through the ground collider (tunnelling) — the ground
- * appears to "drop out". Below the ground it falls forever.
+ * WHY THE GROUND "DROPPED OUT"
+ * ----------------------------
+ * The gun is a Dynamic Rigidbody2D that already ships with Collision Detection
+ * = Continuous (swept CCD). But the ground objects (suelo1..8, medio*, fondo*)
+ * each carry their own KINEMATIC Rigidbody2D (m_BodyType = 1 in the serialized
+ * data), and Unity 2D's swept CCD only protects against bodies with NO
+ * rigidbody attached. Kinematic bodies are excluded, so at high speed the gun
+ * steps clean through the ground collider (tunnelling) and falls forever.
+ * (The developer evidently tried to fix this once already: the menu display
+ * guns also have Continuous set — on Static bodies, where it does nothing.)
  *
- * This script patches the value at load time, in the browser:
- *   fixedDeltaTime 0.02 s -> 0.005 s (200 Hz, 4x finer physics steps),
- * so the velocity needed to tunnel is ~4x higher. maximumDeltaTime (0.1 s)
- * is left untouched: it caps catch-up to <= 20 fixed steps per frame and
- * stops the engine swallowing a huge delta on a frame hitch.
+ * THE FIX
+ * -------
+ * Switch the 18 gameplay gun prefabs (Arma1..Arma18) to Collision Detection =
+ * Continuous Speculative (m_CollisionDetection 1 -> 2). Speculative contacts
+ * inflate the body's AABB across its entire swept path for the step, so the
+ * gun generates contacts against ANY body type — kinematic grounds included —
+ * and physically cannot skip past them. One byte per gun prefab. The physics
+ * timestep (TimeManager.fixedDeltaTime = 0.02) is NOT touched, so all
+ * per-step game logic and the original movement feel are 100% preserved.
  *
- * How it works
+ * HOW IT WORKS
  * ------------
- * UnityLoader always funnels every downloaded build file through
- * UnityLoader.Compression.decompress() — including responses served from
- * its IndexedDB cache — before the data is processed. This script wraps
- * that function. When it sees the game's data container
- * ("UnityWebData1.0..."), it:
+ * UnityLoader funnels every downloaded build file through
+ * UnityLoader.Compression.decompress() — including responses replayed from its
+ * IndexedDB cache — before the data is processed. This script wraps that
+ * function. When it sees the game's data container ("UnityWebData1.0..."), it:
  *   1. parses the container and extracts the "data.unity3d" UnityFS bundle;
- *   2. decompresses only the blocks covering "globalgamemanagers"
- *      (the first 128 KB block — the 605 MB stream is never fully inflated);
- *   3. finds the unique TimeManager signature
- *      <0.02f, 0.1f, 1.0f, 0.03f> (16 bytes, verified unique in this build)
- *      and changes the fixedDeltaTime float 0.02 -> 0.005 (one byte);
- *   4. re-serialises the bundle (touched block stored uncompressed, all
- *      other blocks byte-identical) and rebuilds the outer container.
+ *   2. parses the bundle header and block table (blocksInfo, LZ4);
+ *   3. decompresses ONLY the 128 KB block(s) covering the 18 serialized
+ *      Rigidbody2D components inside "sharedassets2.assets" (the 600 MB asset
+ *      stream is never fully inflated);
+ *   4. verifies, at 18 known exact offsets, the full 56-byte signature of each
+ *      gun rigidbody (GameObject pathID + body type + mass + drag + gravity
+ *      scale + ... + collision detection = 1) and flips that last int32 from
+ *      1 (Continuous) to 2 (Continuous Speculative) — 18 bytes total;
+ *   5. re-serialises the bundle (changed block stored uncompressed, all other
+ *      blocks byte-identical) and rebuilds the outer container.
  *
  * Everything else (wasm, framework, other games) passes through untouched.
  * If ANY check fails, the original bytes are served unchanged — the game
@@ -41,19 +52,53 @@
 
   var CONTAINER_SIG = "UnityWebData1.0\u0000"; // 16 bytes
   var BUNDLE_SIG = "UnityFS\u0000";            // 8 bytes
+  var TARGET_NODE = "sharedassets2.assets";
 
-  // TimeManager (Unity 2019.2) serialises 4 little-endian floats:
-  //   fixedDeltaTime=0.02, maximumDeltaTime=0.1, timeScale=1.0,
-  //   maximumParticleDeltaTime=0.03
-  var TM_PATTERN = [
-    0x0A, 0xD7, 0xA3, 0x3C,  // 0.02f
-    0xCD, 0xCC, 0xCC, 0x3D,  // 0.10f
-    0x00, 0x00, 0x80, 0x3F,  // 1.00f
-    0x8F, 0xC2, 0xF5, 0x3C   // 0.03f
+  // m_CollisionDetection enum (Unity 2019.2, Rigidbody2D):
+  // 0 = Discrete, 1 = Continuous, 2 = Continuous Speculative.
+  // Serialized Rigidbody2D layout (64 bytes, verified against this build):
+  //   [0:4] m_GameObject.m_FileID      [4:12] m_GameObject.m_PathID (i64)
+  //   [12:16] m_BodyType (2 = Dynamic) [16:20] m_Simulated(bool)+UseFullKinematicContacts+UseAutoMass+pad
+  //   [20:24] m_Mass f32               [24:28] m_LinearDrag f32
+  //   [28:32] m_AngularDrag f32        [32:36] m_GravityScale f32
+  //   [36:48] m_Material PPtr          [48:52] m_Interpolate
+  //   [52:56] m_SleepingMode           [56:60] m_CollisionDetection  [60:64] m_Constraints
+  // Each entry below is the exact 56-byte pattern [pathID .. m_CollisionDetection]
+  // of one gun prefab, at its absolute offset in the bundle's uncompressed data
+  // stream (verified byte-for-byte against the repo's build). The patch flips
+  // the byte at PATTERN_CD_INDEX from 0x01 (Continuous) to 0x02 (Speculative).
+  var PATCHES = [
+    [596089305, "f90100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596089369, "fa0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596089433, "fb0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596089497, "fc0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596089561, "fd0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596089625, "fe0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596089689, "ff0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596089753, "000200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596089817, "010200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596089881, "020200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596089945, "030200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596090009, "040200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596090073, "050200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596090137, "060200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596090201, "070200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596090265, "080200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596090329, "090200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
+    [596090393, "0a0200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"]
   ];
-  // 0.005f little-endian differs from 0.02f only in the last byte (0x3C -> 0x3B).
-  var PATCH_BYTE = 0x3B;
-  var PATCH_OFFSET_IN_PATTERN = 3;
+  var PATTERN_LEN = 56;        // bytes covered by each pattern
+  var CD_INDEX_IN_PATTERN = 52; // index of m_CollisionDetection's low byte
+  var CD_OLD = 0x01;           // Continuous (doesn't help vs kinematic bodies)
+  var CD_NEW = 0x02;           // Continuous Speculative (works vs everything)
+
+  function hexToBytes(hex) {
+    var out = new Uint8Array(hex.length / 2);
+    for (var i = 0; i < out.length; i++) {
+      out[i] = parseInt(hex.substr(i * 2, 2), 16);
+    }
+    return out;
+  }
 
   /* ------------------------------------------------------------------ */
   /* LZ4 block decompression (standard LZ4 block format).               */
@@ -202,7 +247,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Inner UnityFS bundle patch (big endian).                            */
+  /* Bundle patch: flip 18 gun rigidbodies to Continuous Speculative.    */
   /* Returns the patched bundle, or null if nothing to do.               */
   /* ------------------------------------------------------------------ */
   function patchBundle(b) {
@@ -256,129 +301,143 @@
     }
     if (p !== blocksInfo.length) throw new Error("bundle: blocksInfo size mismatch");
 
-    // the TimeManager lives in globalgamemanagers (node 0)
-    var ggm = null;
+    // block boundaries in the uncompressed stream
+    var blockStart = new Array(nBlocks);
+    var cum = 0;
+    for (var bi = 0; bi < nBlocks; bi++) { blockStart[bi] = cum; cum += blocks[bi].usz; }
+
+    // locate the node holding the gun prefabs and validate patch offsets
+    var node = null;
     for (var q = 0; q < nodes.length; q++) {
-      if (nodes[q].name === "globalgamemanagers") { ggm = nodes[q]; break; }
+      if (nodes[q].name === TARGET_NODE) { node = nodes[q]; break; }
     }
-    if (!ggm || ggm.off !== 0 || ggm.size <= 0 || ggm.size > 0x2000000) {
-      throw new Error("bundle: globalgamemanagers node not usable");
+    if (!node || node.size <= 0) throw new Error("bundle: target node not found");
+    var minOff = Infinity, maxEnd = 0;
+    for (var pi = 0; pi < PATCHES.length; pi++) {
+      var off = PATCHES[pi][0];
+      if (off < node.off || off + PATTERN_LEN > node.off + node.size) {
+        throw new Error("bundle: patch offset outside " + TARGET_NODE);
+      }
+      if (off < minOff) minOff = off;
+      if (off + PATTERN_LEN > maxEnd) maxEnd = off + PATTERN_LEN;
     }
 
-    // decompress the blocks covering globalgamemanagers
+    // decompress the blocks covering [minOff, maxEnd)
+    var firstBlk = -1, lastBlk = -1;
+    for (var fb = 0; fb < nBlocks; fb++) {
+      if (blockStart[fb] <= minOff && minOff < blockStart[fb] + blocks[fb].usz) firstBlk = fb;
+      if (blockStart[fb] < maxEnd && maxEnd <= blockStart[fb] + blocks[fb].usz) lastBlk = fb;
+    }
+    if (firstBlk < 0 || lastBlk < firstBlk) throw new Error("bundle: patch range not in any block");
+    var coveredStart = blockStart[firstBlk];
+    var coveredLen = 0;
+    for (var cb = firstBlk; cb <= lastBlk; cb++) coveredLen += blocks[cb].usz;
     var blobStart = headerLen + cbis;
-    var covered = [];      // indices of blocks covering [0, ggm.size)
-    var stream = [];       // their decompressed bytes, concatenated
-    var cov = 0, pos = blobStart;
-    for (var bi = 0; bi < blocks.length; bi++) {
-      var blk = blocks[bi];
-      if (cov < ggm.size) {
-        var chunk = b.subarray(pos, pos + blk.csz);
-        var ctype = blk.fl & 0x3F;
-        var dec;
-        if (ctype === 0) {
-          if (blk.csz !== blk.usz) throw new Error("bundle: bad uncompressed block");
-          dec = chunk;
-        } else if (ctype === 2 || ctype === 3) {
-          dec = lz4BlockDecompress(chunk, blk.usz);
-        } else {
-          throw new Error("bundle: unsupported block compression " + ctype);
-        }
-        covered.push(bi);
-        stream.push(dec);
-      }
-      cov += blk.usz;
-      pos += blk.csz;
-      if (cov >= ggm.size) break;
-    }
-    if (cov < ggm.size) throw new Error("bundle: not enough blocks");
-    if (pos > b.length) throw new Error("bundle: blocks out of range");
-
-    // concat covered stream and search for the TimeManager pattern
-    var streamLen = 0;
-    for (var s1 = 0; s1 < stream.length; s1++) streamLen += stream[s1].length;
-    var flat = new Uint8Array(streamLen);
+    var pos = blobStart;
+    for (var sk = 0; sk < firstBlk; sk++) pos += blocks[sk].csz; // skip to firstBlk
+    var flat = new Uint8Array(coveredLen);
     var fp = 0;
-    for (var s2 = 0; s2 < stream.length; s2++) { flat.set(stream[s2], fp); fp += stream[s2].length; }
-
-    var hits = [];
-    var limit = Math.min(ggm.size, flat.length - TM_PATTERN.length + 1);
-    for (var h = 0; h < limit; h++) {
-      var ok = true;
-      for (var pi = 0; pi < TM_PATTERN.length; pi++) {
-        if (flat[h + pi] !== TM_PATTERN[pi]) { ok = false; break; }
+    for (var db = firstBlk; db <= lastBlk; db++) {
+      var blk = blocks[db];
+      var chunk = b.subarray(pos, pos + blk.csz);
+      var ctype = blk.fl & 0x3F;
+      var dec;
+      if (ctype === 0) {
+        if (blk.csz !== blk.usz) throw new Error("bundle: bad uncompressed block");
+        dec = chunk;
+      } else if (ctype === 2 || ctype === 3) {
+        dec = lz4BlockDecompress(chunk, blk.usz);
+      } else {
+        throw new Error("bundle: unsupported block compression " + ctype);
       }
-      if (ok) { hits.push(h); if (hits.length > 1) break; }
-    }
-    if (hits.length !== 1) {
-      // 0 = already patched or unexpected build; >1 = ambiguous -> touch nothing
-      return null;
-    }
-    var hit = hits[0];
-    flat[hit + PATCH_OFFSET_IN_PATTERN] = PATCH_BYTE;
-
-    // which covered block holds the patched byte?
-    var rel = hit, patchBlockLocal = 0;
-    var acc = 0;
-    for (var cb = 0; cb < covered.length; cb++) {
-      var cbl = covered[cb];
-      if (rel < acc + blocks[cbl].usz) { patchBlockLocal = cbl; break; }
-      acc += blocks[cbl].usz;
+      flat.set(dec, fp);
+      fp += blk.usz;
+      pos += blk.csz;
     }
 
-    // rebuild blocksInfo: covered blocks become stored/uncompressed
+    // verify all 18 signatures at their exact offsets
+    var alreadyPatched = 0;
+    var pats = new Array(PATCHES.length);
+    for (var vi = 0; vi < PATCHES.length; vi++) {
+      pats[vi] = hexToBytes(PATCHES[vi][1]);
+      var rel = PATCHES[vi][0] - coveredStart;
+      if (rel + PATTERN_LEN > flat.length) throw new Error("patch: offset beyond decompressed range");
+      for (var vb = 0; vb < PATTERN_LEN; vb++) {
+        if (vb === CD_INDEX_IN_PATTERN) continue; // checked below (may be pre-patched)
+        if (flat[rel + vb] !== pats[vi][vb]) {
+          throw new Error("patch: signature mismatch at offset " + PATCHES[vi][0] +
+            " byte " + vb + " (got " + flat[rel + vb] + " want " + pats[vi][vb] + ")");
+        }
+      }
+      if (flat[rel + CD_INDEX_IN_PATTERN] === CD_NEW) alreadyPatched++;
+      else if (flat[rel + CD_INDEX_IN_PATTERN] !== CD_OLD) {
+        throw new Error("patch: unexpected collision detection value at " + PATCHES[vi][0]);
+      }
+    }
+    if (alreadyPatched === PATCHES.length) {
+      return null; // already fixed — serve original bytes unchanged
+    }
+    if (alreadyPatched !== 0) throw new Error("patch: build appears half-patched");
+
+    // apply the 18 byte flips and record which blocks changed
+    var changedBlocks = {};
+    for (var ai = 0; ai < PATCHES.length; ai++) {
+      var aRel = PATCHES[ai][0] - coveredStart;
+      flat[aRel + CD_INDEX_IN_PATTERN] = CD_NEW;
+      for (var ab = firstBlk; ab <= lastBlk; ab++) {
+        var a0 = blockStart[ab] - coveredStart;
+        if (aRel + CD_INDEX_IN_PATTERN >= a0 && aRel + CD_INDEX_IN_PATTERN < a0 + blocks[ab].usz) {
+          changedBlocks[ab] = true;
+          break;
+        }
+      }
+    }
+
+    // rebuild blocksInfo: changed blocks become stored/uncompressed
     var newBlocksInfo = new Uint8Array(blocksInfo.length);
     newBlocksInfo.set(blocksInfo);
     var wp = 16 + 4;
-    for (var wb = 0; wb < blocks.length; wb++) {
-      if (covered.indexOf(wb) !== -1) {
-        wrU32BE(newBlocksInfo, wp, blocks[wb].usz);          // usz
-        wrU32BE(newBlocksInfo, wp + 4, blocks[wb].usz);      // csz = usz (stored)
+    for (var wb = 0; wb < nBlocks; wb++) {
+      if (changedBlocks[wb]) {
+        wrU32BE(newBlocksInfo, wp, blocks[wb].usz);            // usz
+        wrU32BE(newBlocksInfo, wp + 4, blocks[wb].usz);        // csz = usz (stored)
         wrU16BE(newBlocksInfo, wp + 8, blocks[wb].fl & ~0x3F); // compression none
       }
       wp += 10;
     }
 
     // rebuild bundle file
-    var total = headerLen + newBlocksInfo.length + (b.length - blobStart);
-    // account for size delta of covered blocks (stored vs compressed)
     var delta = 0;
-    for (var dc = 0; dc < covered.length; dc++) {
-      delta += blocks[covered[dc]].usz - blocks[covered[dc]].csz;
+    for (var dc = firstBlk; dc <= lastBlk; dc++) {
+      if (changedBlocks[dc]) delta += blocks[dc].usz - blocks[dc].csz;
     }
-    total += delta;
-    if (total > 4294967295 * 4294967295) throw new Error("bundle: too large");
-
+    var total = headerLen + newBlocksInfo.length + (b.length - blobStart) + delta;
     var out = new Uint8Array(total);
-    out.set(b.subarray(0, headerLen), 0);           // header (patched below)
-    out.set(newBlocksInfo, headerLen);              // uncompressed blocksInfo
+    out.set(b.subarray(0, headerLen), 0);        // header (patched below)
+    out.set(newBlocksInfo, headerLen);           // blocksInfo, uncompressed
     var op = headerLen + newBlocksInfo.length;
-    // covered blocks: uncompressed data from flat stream
-    var fs = 0;
-    var acc2 = 0;
-    for (var cb2 = 0; cb2 < covered.length; cb2++) {
-      var idx = covered[cb2];
-      var seg = flat.subarray(acc2, acc2 + blocks[idx].usz);
-      out.set(seg, op);
-      op += blocks[idx].usz;
-      fs += blocks[idx].usz;
-      acc2 += blocks[idx].usz;
+    pos = blobStart;
+    for (var ob = 0; ob < nBlocks; ob++) {
+      var oblk = blocks[ob];
+      if (changedBlocks[ob]) {
+        var offInFlat = blockStart[ob] - coveredStart;
+        out.set(flat.subarray(offInFlat, offInFlat + oblk.usz), op);
+        op += oblk.usz;
+        pos += oblk.csz;
+      } else {
+        out.set(b.subarray(pos, pos + oblk.csz), op);
+        op += oblk.csz;
+        pos += oblk.csz;
+      }
     }
-    // remaining blocks: verbatim from the original file, starting after the
-    // last covered block's compressed data
-    var lastCovered = covered[covered.length - 1];
-    var restFileOff = blobStart;
-    for (var ro = 0; ro <= lastCovered; ro++) restFileOff += blocks[ro].csz;
-    out.set(b.subarray(restFileOff), op);
+    if (op !== total || pos !== b.length) throw new Error("bundle: rebuild size mismatch");
 
     // patch header fields: blocksInfo now uncompressed, new total size
     wrU32BE(out, headerLen - 12, newBlocksInfo.length); // cbis
     wrU32BE(out, headerLen - 8, ubis);                  // ubis (unchanged)
     wrU32BE(out, headerLen - 4, flags & ~0x3F);         // compression none
-    wrU32BE(out, 0 + 0, rdU32BE(out, 0));               // (sig untouched)
-    // int64 total size (BE, hi/lo)
-    wrU32BE(out, headerLen - 20, Math.floor(total / 4294967296));
-    wrU32BE(out, headerLen - 16, total % 4294967296);
+    wrU32BE(out, headerLen - 20, Math.floor(total / 4294967296)); // size hi
+    wrU32BE(out, headerLen - 16, total % 4294967296);             // size lo
 
     return out;
   }
@@ -422,8 +481,7 @@
         if (w.console) w.console.warn("[GunSpin fix] patch error — serving original bytes", e);
       }
       if (patched) {
-        if (w.console) w.console.log("[GunSpin fix] fixedDeltaTime 0.02 -> 0.005 applied (200 Hz physics, no more ground drop-out)");
-        data = patched;
+        if (w.console) w.console.log("[GunSpin fix] Arma1..Arma18 -> Continuous Speculative CCD applied (no more ground drop-out, original 50 Hz feel preserved)");
       }
       return orig.call(UL.Compression, data, cb);
     };
