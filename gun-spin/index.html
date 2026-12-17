@@ -8,8 +8,42 @@
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
     <title>Gun Spin - Sten Unblocked</title>
     <link rel="stylesheet" href="../slope/style/style.css">
+    <!--
+      ====================================================================
+      PATCHED — high-speed "ground drops out" fix (runtime data patch)
+      ====================================================================
+      gunspin-tunnel-fix.js (loaded below, right after UnityLoader.js)
+      fixes the bug where, once the gun spins up to high speed, the
+      player falls through the ground as if it vanished.
+
+      Root cause: Gun Spin is a 2D-physics game built with Unity
+      2019.2.2f1. Its TimeManager shipped with the Unity default
+      fixedDeltaTime = 0.02 s (50 Hz physics). At high velocity the
+      player rigidbody travels far enough in one 0.02 s physics step
+      to pass completely through the ground collider (tunnelling);
+      below the ground it falls forever.
+
+      Fix: at load time the script patches the downloaded Unity data
+      so fixedDeltaTime = 0.005 s (200 Hz, 4x finer physics steps).
+      Each step now moves the body at most 1/4 as far, so the
+      tunnelling threshold velocity is ~4x higher. maximumDeltaTime
+      (0.1 s) is untouched: it caps catch-up to <= 20 steps/frame so
+      a frame hitch cannot re-introduce tunnelling.
+
+      The script is defensive: it verifies the exact build signature
+      before touching anything, and on any mismatch it serves the
+      original bytes unchanged (game runs exactly as before, just
+      unfixed). It never breaks the game. If the data file on the
+      server is ever replaced with an already-patched build, the
+      script detects that and does nothing (idempotent).
+
+      See PATCH_NOTES.md next to this file for details and tuning
+      (e.g. back off to 0.01 if the spin feels too fast on your rig).
+      ====================================================================
+    -->
     <script src="../slope/UnityProgress.js"></script>
     <script src="UnityLoader.js"></script>
+    <script src="gunspin-tunnel-fix.js"></script>
     <script>
       var gameInstance = UnityLoader.instantiate("gameContainer", "game.json", {onProgress: UnityProgress,Module:{onRuntimeInitialized: function() {UnityProgress(gameInstance, "complete")}}});
     </script>
