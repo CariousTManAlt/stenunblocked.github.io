@@ -16,29 +16,30 @@
       fixes the bug where, once the gun spins up to high speed, the
       player falls through the ground as if it vanished.
 
-      Root cause: Gun Spin is a 2D-physics game built with Unity
-      2019.2.2f1. Its TimeManager shipped with the Unity default
-      fixedDeltaTime = 0.02 s (50 Hz physics). At high velocity the
-      player rigidbody travels far enough in one 0.02 s physics step
-      to pass completely through the ground collider (tunnelling);
-      below the ground it falls forever.
+      Root cause: the gun already ships with swept CCD (Rigidbody2D
+      Collision Detection = Continuous), but every ground/platform
+      object carries its own KINEMATIC Rigidbody2D, and Unity 2D's
+      swept CCD only protects against bodies with no rigidbody. So at
+      high velocity the gun still steps clean through the ground
+      collider (tunnelling) and falls forever.
 
       Fix: at load time the script patches the downloaded Unity data
-      so fixedDeltaTime = 0.005 s (200 Hz, 4x finer physics steps).
-      Each step now moves the body at most 1/4 as far, so the
-      tunnelling threshold velocity is ~4x higher. maximumDeltaTime
-      (0.1 s) is untouched: it caps catch-up to <= 20 steps/frame so
-      a frame hitch cannot re-introduce tunnelling.
+      and switches the 18 gameplay gun prefabs (Arma1..Arma18) to
+      Collision Detection = Continuous Speculative, whose speculative
+      contacts cover the whole swept path of a step against ANY body
+      type — kinematic grounds included. One byte per gun prefab; the
+      physics timestep is NOT touched, so the original movement feel
+      is 100% preserved.
 
-      The script is defensive: it verifies the exact build signature
-      before touching anything, and on any mismatch it serves the
-      original bytes unchanged (game runs exactly as before, just
-      unfixed). It never breaks the game. If the data file on the
-      server is ever replaced with an already-patched build, the
-      script detects that and does nothing (idempotent).
+      The script is defensive: it verifies the exact 56-byte signature
+      of each gun rigidbody at known offsets before touching anything,
+      and on any mismatch it serves the original bytes unchanged (game
+      runs exactly as before, just unfixed). It never breaks the game.
+      If the data file on the server is ever replaced with an
+      already-patched build, the script detects that and does nothing
+      (idempotent).
 
-      See PATCH_NOTES.md next to this file for details and tuning
-      (e.g. back off to 0.01 if the spin feels too fast on your rig).
+      See PATCH_NOTES.md next to this file for details.
       ====================================================================
     -->
     <script src="../slope/UnityProgress.js"></script>
@@ -49,7 +50,7 @@
     </script>
     <style>
     h3 {
-    	font-size: 20px;
+        font-size: 20px;
         font-family: Arial;
     }
     </style>
@@ -63,7 +64,7 @@
             <div class="title">Gun Spin Unblocked</div>
         </div>
     </div>
-		<script>
+                <script>
        if (typeof getAdinDomain !== 'undefined') {
            const bodyTag = document.getElementsByTagName('body')[0];
 
