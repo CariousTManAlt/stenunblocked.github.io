@@ -12,6 +12,10 @@
   stays exactly at the shipped 0.02 s, so every per-step value, fire rate,
   recoil and movement feel is **byte-for-byte the original game**. Only the
   anti-tunnelling behaviour of the gun's own rigidbodies changes.
+- **lite mode (added after v2)** — `gunspin-lite.js` trims memory/performance
+  for low-RAM devices (Chromebooks). See the "Lite mode" section below. It does
+  not interact with the tunnel fix: physics still ticks at the original fixed
+  50 Hz and speculative CCD covers whole physics steps regardless of frame rate.
 
 ## What was actually wrong
 
@@ -85,19 +89,52 @@ case is the game running exactly as before, unfixed. If the server-side data
 file is ever replaced with an already-patched build, the script detects the
 patched values and no-ops.
 
+## Lite mode for low-RAM devices (`gunspin-lite.js`)
+
+Most of the game's RAM is its compiled WebAssembly heap, which cannot be
+shrunk from outside the build. What the loading layer *can* trim are the three
+levers around it, and `gunspin-lite.js` applies them **only on devices that
+need it**:
+
+| trigger | behaviour |
+| --- | --- |
+| browser reports ≤ 4 GB `navigator.deviceMemory` (typical Chromebook) | lite mode on automatically |
+| URL ends with `?lite=1` | lite mode forced on (any device) |
+| URL ends with `?lite=0` | lite mode forced off (compare full quality) |
+| anything else (desktop with > 4 GB) | untouched, full resolution and frame rate |
+
+When enabled it does three things:
+
+1. **`devicePixelRatio` clamped to 1.** Unity 2019 sizes the canvas backing
+   store from element size × devicePixelRatio, so on hi-DPI screens this cuts
+   the framebuffer + depth buffer ~4×. On DPR-1 Chromebooks it is a no-op.
+2. **Canvas capped to a centred 1024×576 (16:9) box.** On a 1366×768
+   Chromebook that is ~44% fewer pixels to allocate and fill every frame.
+   The game stretches slightly to the box; gameplay is unchanged.
+3. **Frame loop throttled to ~30 fps.** Game speed is delta-time based, so the
+   game runs at the same pace and physics keeps ticking at the original fixed
+   50 Hz — it just redraws half as often, halving GPU/CPU churn (which on a
+   Chromebook also relieves memory pressure from the compositor).
+
+Everything is ES5, wrapped in try/catch, and loaded before
+`UnityLoader.instantiate`. To remove lite mode entirely, delete the
+`<script src="gunspin-lite.js"></script>` line from `index.html`.
+
 ## What was changed in this folder
 
-- `gunspin-tunnel-fix.js` — **the fix** (rewritten; no longer touches the
-  physics timestep, now patches the 18 gun rigidbodies).
-- `index.html` — loads the fix script between `UnityLoader.js` and
-  `UnityLoader.instantiate(...)`; documentation comment updated. No other
-  behaviour change.
+- `gunspin-tunnel-fix.js` — **the tunnel fix** (patches the 18 gun rigidbodies
+  to Continuous Speculative at load time).
+- `gunspin-lite.js` — **lite mode** for low-RAM devices (new).
+- `index.html` — loads `gunspin-tunnel-fix.js` after `UnityLoader.js`, loads
+  `gunspin-lite.js` before `UnityLoader.instantiate(...)`; documentation
+  comment updated. No other behaviour change.
 - `PATCH_NOTES.md` — this file.
 - `GunSpin WebGL FinalVersion.data.unityweb`,
   `GunSpin WebGL FinalVersion.wasm.code.unityweb`,
   `GunSpin WebGL FinalVersion.wasm.framework.unityweb`, `UnityLoader.js`,
-  `game.json` — **byte-identical to the upstream build** (the fix is applied at
-  load time to the in-memory copy, the files on disk are never modified).
+  `game.json` — **byte-identical to the upstream build** (both fixes are
+  applied at load time to the in-memory copy; the files on disk are never
+  modified).
 
 ## How it was verified
 
@@ -138,6 +175,8 @@ idempotence check makes both deployment styles compatible.
 
 ## Reverting
 
-The patch changes exactly 18 bytes inside the in-memory data file and nothing
-else. Deleting the `<script src="gunspin-tunnel-fix.js"></script>` line from
-`index.html` restores the stock game completely.
+The tunnel patch changes exactly 18 bytes inside the in-memory data file and
+nothing else. Deleting the `<script src="gunspin-tunnel-fix.js"></script>`
+line from `index.html` restores the stock game completely; deleting the
+`<script src="gunspin-lite.js"></script>` line additionally restores full
+resolution and frame rate.
