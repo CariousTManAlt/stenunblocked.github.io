@@ -16,6 +16,10 @@
   for low-RAM devices (Chromebooks). See the "Lite mode" section below. It does
   not interact with the tunnel fix: physics still ticks at the original fixed
   50 Hz and speculative CCD covers whole physics steps regardless of frame rate.
+- **lite mode update** — the ~30 fps frame throttle that the first lite-mode
+  version applied has been **removed** (maximum fps requested). The two RAM
+  savings (DPR clamp + canvas cap) remain, and by shrinking the per-frame pixel
+  load they now *raise* fps on a Chromebook instead of limiting it.
 
 ## What was actually wrong
 
@@ -92,7 +96,7 @@ patched values and no-ops.
 ## Lite mode for low-RAM devices (`gunspin-lite.js`)
 
 Most of the game's RAM is its compiled WebAssembly heap, which cannot be
-shrunk from outside the build. What the loading layer *can* trim are the three
+shrunk from outside the build. What the loading layer *can* trim are the
 levers around it, and `gunspin-lite.js` applies them **only on devices that
 need it**:
 
@@ -103,7 +107,7 @@ need it**:
 | URL ends with `?lite=0` | lite mode forced off (compare full quality) |
 | anything else (desktop with > 4 GB) | untouched, full resolution and frame rate |
 
-When enabled it does three things:
+When enabled it does the following:
 
 1. **`devicePixelRatio` clamped to 1.** Unity 2019 sizes the canvas backing
    store from element size × devicePixelRatio, so on hi-DPI screens this cuts
@@ -111,10 +115,12 @@ When enabled it does three things:
 2. **Canvas capped to a centred 1024×576 (16:9) box.** On a 1366×768
    Chromebook that is ~44% fewer pixels to allocate and fill every frame.
    The game stretches slightly to the box; gameplay is unchanged.
-3. **Frame loop throttled to ~30 fps.** Game speed is delta-time based, so the
-   game runs at the same pace and physics keeps ticking at the original fixed
-   50 Hz — it just redraws half as often, halving GPU/CPU churn (which on a
-   Chromebook also relieves memory pressure from the compositor).
+3. **Frame loop NOT throttled — maximum fps.** `requestAnimationFrame` is
+   left untouched, so the game renders at the browser's vsync (usually the
+   display's native refresh rate). The reduced pixel load from 1+2 frees RAM
+   *and* raises fps on a Chromebook — a 4×-DPI framebuffer is often the main
+   reason a Unity WebGL page drops below 60. (An earlier version throttled to
+   ~30 fps to save battery; that cap is removed.)
 
 Everything is ES5, wrapped in try/catch, and loaded before
 `UnityLoader.instantiate`. To remove lite mode entirely, delete the
@@ -124,7 +130,8 @@ Everything is ES5, wrapped in try/catch, and loaded before
 
 - `gunspin-tunnel-fix.js` — **the tunnel fix** (patches the 18 gun rigidbodies
   to Continuous Speculative at load time).
-- `gunspin-lite.js` — **lite mode** for low-RAM devices (new).
+- `gunspin-lite.js` — **lite mode** for low-RAM devices: DPR clamp + canvas
+  cap for RAM savings, frame loop left uncapped for maximum fps (new).
 - `index.html` — loads `gunspin-tunnel-fix.js` after `UnityLoader.js`, loads
   `gunspin-lite.js` before `UnityLoader.instantiate(...)`; documentation
   comment updated. No other behaviour change.

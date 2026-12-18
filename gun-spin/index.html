@@ -40,14 +40,17 @@
       (idempotent).
 
       ====================================================================
-      LITE MODE — lighter on Chromebook RAM (gunspin-lite.js)
+      LITE MODE — lighter on Chromebook RAM, MAXIMUM fps (gunspin-lite.js)
       ====================================================================
       gunspin-lite.js (loaded just before instantiate) auto-engages on
       devices reporting <= 4 GB RAM (typical Chromebook): clamps
-      devicePixelRatio to 1, caps the canvas to a centred 1024x576 box
-      and throttles the frame loop to ~30 fps. Game speed, physics
-      timing and the tunnel fix are unaffected. Force it with ?lite=1,
-      disable it with ?lite=0. See PATCH_NOTES.md.
+      devicePixelRatio to 1 and caps the canvas to a centred 1024x576
+      box. On a 1366x768 Chromebook that is ~44% fewer pixels to
+      allocate and fill every frame — it frees RAM AND lets the frame
+      loop run at its maximum rate (requestAnimationFrame is NOT
+      throttled; the lighter GPU load is what buys the fps). Game
+      speed, physics timing and the tunnel fix are unaffected. Force it
+      with ?lite=1, disable it with ?lite=0. See PATCH_NOTES.md.
       ====================================================================
     -->
     <script src="../slope/UnityProgress.js"></script>
