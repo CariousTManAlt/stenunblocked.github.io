@@ -20,18 +20,26 @@
   which cannot tunnel at any speed and needs **no speed cap**. The gun's
   serialized data is left byte-for-byte as shipped.
 - **lite mode** — `gunspin-lite.js` trims memory/performance for low-RAM
-  devices (Chromebooks): devicePixelRatio clamp + 1024×576 canvas cap, frame
-  loop left uncapped (maximum fps). It does not interact with the tunnel fix:
-  physics still ticks at the original fixed 50 Hz and swept CCD covers whole
-  physics steps regardless of frame rate.
+  devices (Chromebooks): devicePixelRatio clamp + viewport-fit 1024×576 canvas
+  cap, frame loop left uncapped (maximum fps). It does not interact with the
+  tunnel fix: physics still ticks at the original fixed 50 Hz and swept CCD
+  covers whole physics steps regardless of frame rate.
 - **fullscreen** — `gunspin-fullscreen.js` adds a real fullscreen **toggle**:
-  the footer button and the **F key** now enter AND exit fullscreen (the stock
-  button could only enter via Unity's `SetFullscreen(1)`; Esc was the only way
-  out). While fullscreen, its stylesheet makes the canvas fill the whole
-  screen — overriding lite mode's 1024×576 cap, which would otherwise still
-  box the game inside a fullscreen page. Lite mode's DPR clamp stays active in
-  fullscreen, so the maximum-fps behaviour is preserved. Pure loading-layer
-  change: no game data, physics or tunnel-fix interaction.
+  the footer button, an **always-visible on-game overlay button** and the
+  **F key** now enter AND exit fullscreen (the stock button could only enter
+  via Unity's `SetFullscreen(1)`; Esc was the only way out). While fullscreen,
+  its stylesheet makes the canvas fill the whole screen — overriding lite
+  mode's 1024×576 cap, which would otherwise still box the game inside a
+  fullscreen page. Lite mode's DPR clamp stays active in fullscreen, so the
+  maximum-fps behaviour is preserved. Pure loading-layer change: no game data,
+  physics or tunnel-fix interaction.
+- **fullscreen button visibility fix** — on short screens (a Chromebook's
+  1366×768, minus browser chrome) the footer that holds the fullscreen button
+  was pushed **below the bottom edge of the window** by the game box, so the
+  button rendered off-screen and looked missing. Fixed twice over: lite mode
+  now sizes the game box to fit the viewport (footer always on screen), and
+  gunspin-fullscreen.js pins an always-visible overlay button to the top-right
+  corner of the game itself.
 
 ## What was actually wrong
 
@@ -150,9 +158,15 @@ When enabled it does the following:
 1. **`devicePixelRatio` clamped to 1.** Unity 2019 sizes the canvas backing
    store from element size × devicePixelRatio, so on hi-DPI screens this cuts
    the framebuffer + depth buffer ~4×. On DPR-1 Chromebooks it is a no-op.
-2. **Canvas capped to a centred 1024×576 (16:9) box.** On a 1366×768
-   Chromebook that is ~44% fewer pixels to allocate and fill every frame.
-   The game stretches slightly to the box; gameplay is unchanged.
+2. **Canvas capped to a centred, viewport-fit 1024×576 (16:9) box.** The game
+   block's width is `min(100%, 1024px, (100vh − 170px) × 16/9)` — the smallest
+   of the window width, the 1024px cap, and the widest 16:9 box whose height
+   still leaves ~170px for the footer (with the fullscreen button), the links
+   below it and browser chrome. On a 1366×768 Chromebook that is still ~44%
+   fewer pixels to allocate and fill every frame. The game stretches slightly
+   to the box; gameplay is unchanged — and the footer can no longer be pushed
+   below the bottom edge of the screen (that was why the fullscreen button
+   looked missing).
 3. **Frame loop NOT throttled — maximum fps.** `requestAnimationFrame` is
    left untouched, so the game renders at the browser's vsync (usually the
    display's native refresh rate). The reduced pixel load from 1+2 frees RAM
@@ -170,11 +184,21 @@ The stock Unity footer button could only **enter** fullscreen
 (`gameInstance.SetFullscreen(1)`) — the only way out was Esc. This feature
 replaces it with a proper toggle:
 
+- **Always-visible overlay button.** A small "Fullscreen (F)" button is
+  pinned to the top-right corner of the game canvas itself (absolutely
+  positioned inside `#gameContainer`, z-index above the canvas). The footer
+  that holds the stock button can sit below the bottom edge of short screens —
+  on a Chromebook it effectively rendered off-screen, which is why the button
+  "disappeared". The overlay button can never scroll or shrink away, and
+  because it lives **inside** the fullscreen element it stays on screen and
+  clickable while fullscreen too (the footer does not). Its label flips to
+  "Exit fullscreen (F)" while fullscreen.
 - **Footer button** (`GunSpinFullscreen.toggle()`, with a fallback to Unity's
   stock `SetFullscreen(1)` if the script ever fails to load) and the
   **F key** both enter and exit fullscreen.
 - A `fullscreenchange` listener tracks the real state, so exits triggered by
-  Esc, F11 or the browser UI are handled cleanly too.
+  Esc, F11 or the browser UI are handled cleanly too (and keep the overlay
+  label in sync).
 - While fullscreen, an injected stylesheet forces the container to
   `100vw × 100vh` with `:fullscreen` / `:-webkit-full-screen` rules. This
   **overrides lite mode's 1024×576 `!important` cap** — without it, the game
@@ -196,9 +220,11 @@ restore the footer button's `onclick="gameInstance.SetFullscreen(1)"`.
 
 - `gunspin-tunnel-fix.js` — **the tunnel fix, v3** (patches the 80 kinematic
   ground rigidbodies to Static at load time; the guns are no longer patched).
-- `gunspin-lite.js` — **lite mode** for low-RAM devices: DPR clamp + canvas
-  cap for RAM savings, frame loop left uncapped for maximum fps.
-- `gunspin-fullscreen.js` — **fullscreen feature**: footer button + F key
+- `gunspin-lite.js` — **lite mode** for low-RAM devices: DPR clamp +
+  viewport-fit canvas cap for RAM savings (footer always on screen), frame
+  loop left uncapped for maximum fps.
+- `gunspin-fullscreen.js` — **fullscreen feature**: always-visible on-game
+  overlay button (top-right corner of the canvas), footer button + F key
   toggle (enter/exit), fullscreen stylesheet that overrides lite mode's
   canvas cap while fullscreen, state tracking, vendor fallbacks.
 - `index.html` — loads `gunspin-tunnel-fix.js` after `UnityLoader.js`, loads
@@ -259,4 +285,4 @@ line from `index.html` restores the stock game completely; deleting the
 resolution and frame rate; deleting the
 `<script src="gunspin-fullscreen.js"></script>` line and restoring the
 footer button's stock `onclick="gameInstance.SetFullscreen(1)"` removes the
-fullscreen feature.
+fullscreen feature (including the overlay button).
