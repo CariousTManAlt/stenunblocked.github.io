@@ -7,6 +7,15 @@
  *     AND exit fullscreen, with state tracked via the fullscreenchange event.
  *     The old onclick used Unity's SetFullscreen(1), which can only enter —
  *     the only way out was Esc.
+ *   - An ALWAYS-VISIBLE overlay button pinned to the top-right corner of the
+ *     game canvas ("Fullscreen (F)"). On short screens the footer that holds
+ *     the stock button can sit below the bottom edge of the window (it did —
+ *     the footer button was effectively invisible on a Chromebook), so the
+ *     overlay button guarantees fullscreen is always reachable. It lives
+ *     INSIDE #gameContainer, so it stays on screen and clickable while the
+ *     game is fullscreen too (the footer does not — it is outside the
+ *     fullscreen element). Its label flips to "Exit fullscreen (F)" while
+ *     fullscreen.
  *   - The F key is a shortcut: press F anytime to toggle.
  *   - A fullscreen stylesheet so the canvas fills the whole screen while
  *     fullscreen — this also overrides the lite mode 1024x576 cap (which is
@@ -19,9 +28,9 @@
  *     / Escape-style exit) for older Chrome/Safari-based browsers.
  *
  * It does NOT touch the game, UnityLoader, the tunnel fix or lite mode's
- * logic; it only adds event listeners and CSS. ES5, every step in try/catch,
- * fail-safe: if anything throws, the footer button falls back to Unity's
- * stock SetFullscreen(1) (see index.html).
+ * logic; it only adds a DOM button, event listeners and CSS. ES5, every step
+ * in try/catch, fail-safe: if anything throws, the footer button falls back
+ * to Unity's stock SetFullscreen(1) (see index.html).
  *
  * Load it AFTER gunspin-lite.js (so its fullscreen CSS lands after lite's
  * cap and wins) and anywhere before the footer button is clicked.
@@ -96,18 +105,59 @@
   };
 
   /* --- stylesheet: fill the screen, and beat lite mode's 1024x576 cap ---
-   * lite mode caps the container with #gameContainer{max-width:1024px !important;
-   * height:auto !important; aspect-ratio:1024/576 !important; margin:0 auto !important;}.
-   * :fullscreen adds specificity AND these rules come later in the document,
-   * so fullscreen fills the entire screen in both lite and non-lite modes. */
+   * lite mode caps the container with #gameContainer{width:100% !important;
+   * height:auto !important; aspect-ratio:1024/576 !important;} (inside a
+   * viewport-fit .webgl-content). :fullscreen adds specificity AND these
+   * rules come later in the document, so fullscreen fills the entire screen
+   * in both lite and non-lite modes. #gameContainer also becomes the
+   * positioning parent for the overlay button. */
   try {
     var css = document.createElement("style");
     css.textContent =
+      "#gameContainer{position:relative !important;}" +
+      "#gunspinFsBtn{position:absolute;top:8px;right:8px;z-index:9999;" +
+      "padding:7px 14px;font:600 13px/1 Arial,sans-serif;color:#fff;" +
+      "background:rgba(0,0,0,0.55);border:1px solid rgba(255,255,255,0.6);" +
+      "border-radius:6px;cursor:pointer;opacity:0.9;}" +
+      "#gunspinFsBtn:hover{opacity:1;background:rgba(0,0,0,0.8);}" +
       "#gameContainer:fullscreen,#gameContainer:-webkit-full-screen,#gameContainer:-moz-full-screen,#gameContainer:-ms-fullscreen{" +
       "width:100vw !important;height:100vh !important;max-width:none !important;" +
       "margin:0 !important;aspect-ratio:auto !important;background:#000;}";
     document.head.appendChild(css);
   } catch (e) { warn("fullscreen stylesheet failed", e); }
+
+  /* --- on-game overlay button: always visible, independent of the footer ---
+   * Appended to #gameContainer (the fullscreen element), so it is on screen
+   * in BOTH windowed and fullscreen modes. Label flips with the state. */
+  var fsBtn = null;
+  function updateBtnLabel() {
+    if (!fsBtn) return;
+    try { fsBtn.textContent = isFullscreen() ? "Exit fullscreen (F)" : "Fullscreen (F)"; } catch (e) {}
+  }
+  try {
+    var addOverlay = function () {
+      try {
+        var host = document.getElementById("gameContainer");
+        if (!host) { warn("overlay button: no #gameContainer, skipped"); return; }
+        fsBtn = document.createElement("button");
+        fsBtn.id = "gunspinFsBtn";
+        fsBtn.type = "button";
+        fsBtn.title = "Fullscreen — click again, or press F / Esc, to exit";
+        fsBtn.textContent = "Fullscreen (F)";
+        fsBtn.addEventListener("click", function (ev) {
+          if (ev && ev.stopPropagation) ev.stopPropagation();
+          toggle();
+        });
+        host.appendChild(fsBtn);
+        log("overlay button added (top-right of the game, always visible)");
+      } catch (e) { warn("overlay button failed", e); }
+    };
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", addOverlay);
+    } else {
+      addOverlay();
+    }
+  } catch (e) { warn("overlay button setup failed", e); }
 
   /* --- keyboard shortcut: F toggles (Esc exits natively via the browser) --- */
   try {
@@ -123,10 +173,12 @@
   } catch (e) { warn("F-key shortcut failed", e); }
 
   /* --- state logging: Esc and the browser's own UI are respected, and this
-   * keeps the console honest about which mode the game is actually in. --- */
+   * keeps the console honest about which mode the game is actually in, plus
+   * keeps the overlay button's label in sync. --- */
   try {
     var onFsChange = function () {
       log(isFullscreen() ? "fullscreen ON (canvas fills the screen)" : "fullscreen OFF (windowed)");
+      updateBtnLabel();
     };
     document.addEventListener("fullscreenchange", onFsChange);
     document.addEventListener("webkitfullscreenchange", onFsChange);
@@ -134,5 +186,5 @@
     document.addEventListener("MSFullscreenChange", onFsChange);
   } catch (e) { warn("fullscreenchange listener failed", e); }
 
-  log("ready — footer button and F key toggle fullscreen");
+  log("ready — overlay button, footer button and F key all toggle fullscreen");
 })();
