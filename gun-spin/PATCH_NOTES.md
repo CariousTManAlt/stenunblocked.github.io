@@ -39,7 +39,7 @@
   button rendered off-screen and looked missing. Fixed twice over: lite mode
   now sizes the game box to fit the viewport (footer always on screen), and
   gunspin-fullscreen.js pins an always-visible overlay button to the top-right
-  corner of the game itself.
+  corner of the game itself. Deployed 2026-12-19.
 
 ## What was actually wrong
 
