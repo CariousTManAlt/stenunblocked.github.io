@@ -10,34 +10,38 @@
     <link rel="stylesheet" href="../slope/style/style.css">
     <!--
       ====================================================================
-      PATCHED — high-speed "ground drops out" fix (runtime data patch)
+      PATCHED — high-speed "ground drops out" fix (runtime data patch, v3)
       ====================================================================
       gunspin-tunnel-fix.js (loaded below, right after UnityLoader.js)
       fixes the bug where, once the gun spins up to high speed, the
       player falls through the ground as if it vanished.
 
-      Root cause: the gun already ships with swept CCD (Rigidbody2D
-      Collision Detection = Continuous), but every ground/platform
-      object carries its own KINEMATIC Rigidbody2D, and Unity 2D's
-      swept CCD only protects against bodies with no rigidbody. So at
-      high velocity the gun still steps clean through the ground
-      collider (tunnelling) and falls forever.
+      Root cause: the gun ships with swept CCD (Rigidbody2D Collision
+      Detection = Continuous), which physically cannot tunnel — but
+      Unity 2D's swept CCD only runs against STATIC bodies, and every
+      ground/platform object carries its own KINEMATIC Rigidbody2D,
+      which excludes it from the sweep. So at high velocity the gun
+      steps clean through the ground collider (tunnelling) and falls
+      forever.
 
-      Fix: at load time the script patches the downloaded Unity data
-      and switches the 18 gameplay gun prefabs (Arma1..Arma18) to
-      Collision Detection = Continuous Speculative, whose speculative
-      contacts cover the whole swept path of a step against ANY body
-      type — kinematic grounds included. One byte per gun prefab; the
-      physics timestep is NOT touched, so the original movement feel
-      is 100% preserved.
+      Fix (v3): at load time the script patches the downloaded Unity
+      data and switches the ground rigidbodies from Kinematic to
+      Static. Static grounds are collision-identical (both are
+      immovable, infinite mass), but swept CCD DOES run against them,
+      so the gun's own shipped Continuous CCD now repositions it at the
+      exact first contact point of every physics step — no tunnelling
+      at ANY speed, and no speed cap. The gun itself is untouched
+      (byte-for-byte the shipped build); only the 80 kinematic ground
+      bodies change (one int32 each). Script-moved objects (platform
+      spawner, remover, flag), the ammo box and casings are left alone.
 
-      The script is defensive: it verifies the exact 56-byte signature
-      of each gun rigidbody at known offsets before touching anything,
-      and on any mismatch it serves the original bytes unchanged (game
-      runs exactly as before, just unfixed). It never breaks the game.
-      If the data file on the server is ever replaced with an
-      already-patched build, the script detects that and does nothing
-      (idempotent).
+      The script is defensive: it verifies the exact 48-byte signature
+      of each ground rigidbody at known offsets before touching
+      anything, and on any mismatch it serves the original bytes
+      unchanged (game runs exactly as before, just unfixed). It never
+      breaks the game. If the data file on the server is ever replaced
+      with an already-patched build, the script detects that and does
+      nothing (idempotent).
 
       ====================================================================
       LITE MODE — lighter on Chromebook RAM, MAXIMUM fps (gunspin-lite.js)

@@ -1,26 +1,37 @@
 /*
- * Gun Spin — high-speed "ground drops out from under me" fix (runtime data patch).
+ * Gun Spin — high-speed "ground drops out from under me" fix (v3: static grounds + swept CCD).
  *
  * WHY THE GROUND "DROPPED OUT"
  * ----------------------------
- * The gun is a Dynamic Rigidbody2D that already ships with Collision Detection
- * = Continuous (swept CCD). But the ground objects (suelo1..8, medio*, fondo*)
- * each carry their own KINEMATIC Rigidbody2D (m_BodyType = 1 in the serialized
- * data), and Unity 2D's swept CCD only protects against bodies with NO
- * rigidbody attached. Kinematic bodies are excluded, so at high speed the gun
- * steps clean through the ground collider (tunnelling) and falls forever.
- * (The developer evidently tried to fix this once already: the menu display
- * guns also have Continuous set — on Static bodies, where it does nothing.)
+ * The gun is a Dynamic Rigidbody2D that ships with Collision Detection =
+ * Continuous (swept CCD). Swept CCD computes the exact time-of-impact within a
+ * physics step and physically cannot tunnel — but Unity 2D's swept CCD (Box2D
+ * TOI) only runs for a moving DYNAMIC body against STATIC bodies. Every ground
+ * platform in this game (suelo*) carries its own KINEMATIC Rigidbody2D, and
+ * kinematic bodies are excluded from the TOI sweep, so the gun-vs-ground pair
+ * was solved discretely: at high speed the gun travels further than the
+ * collider depth in one 0.02 s step, lands on the far side of the ground, and
+ * falls forever.
  *
- * THE FIX
- * -------
- * Switch the 18 gameplay gun prefabs (Arma1..Arma18) to Collision Detection =
- * Continuous Speculative (m_CollisionDetection 1 -> 2). Speculative contacts
- * inflate the body's AABB across its entire swept path for the step, so the
- * gun generates contacts against ANY body type — kinematic grounds included —
- * and physically cannot skip past them. One byte per gun prefab. The physics
- * timestep (TimeManager.fixedDeltaTime = 0.02) is NOT touched, so all
- * per-step game logic and the original movement feel are 100% preserved.
+ * FIX HISTORY
+ * -----------
+ *   v1  physics clock 0.02 -> 0.005 s: stopped the tunnelling but ran every
+ *       per-step piece of game code 4x more often — the gun felt like it
+ *       weighed a ton. Reverted.
+ *   v2  gun rigidbodies switched to Continuous Speculative: speculative
+ *       contacts cover the whole swept path against ANY body type. Fixed
+ *       moderate speeds, but speculative contacts still rely on the contact
+ *       solver to push the body out of a predicted overlap, and at extreme
+ *       speeds that single-step correction is no longer enough — tunnelling
+ *       returned at top speed.
+ *   v3  (this version) the ground rigidbodies are switched from Kinematic to
+ *       Static. Static and kinematic are collision-equivalent for immovable
+ *       level geometry (both are infinite-mass and never move), but swept CCD
+ *       DOES run against static bodies. That re-arms the gun's own shipped
+ *       Continuous swept CCD, which repositions the gun at the exact first
+ *       contact point of each step — no tunnelling at ANY speed, with no
+ *       speed cap. The gun's collision mode is left byte-for-byte as shipped;
+ *       ONLY the grounds change (m_BodyType 1 -> 2, one int32 per ground).
  *
  * HOW IT WORKS
  * ------------
@@ -30,19 +41,30 @@
  * function. When it sees the game's data container ("UnityWebData1.0..."), it:
  *   1. parses the container and extracts the "data.unity3d" UnityFS bundle;
  *   2. parses the bundle header and block table (blocksInfo, LZ4);
- *   3. decompresses ONLY the 128 KB block(s) covering the 18 serialized
- *      Rigidbody2D components inside "sharedassets2.assets" (the 600 MB asset
- *      stream is never fully inflated);
- *   4. verifies, at 18 known exact offsets, the full 56-byte signature of each
- *      gun rigidbody (GameObject pathID + body type + mass + drag + gravity
- *      scale + ... + collision detection = 1) and flips that last int32 from
- *      1 (Continuous) to 2 (Continuous Speculative) — 18 bytes total;
- *   5. re-serialises the bundle (changed block stored uncompressed, all other
+ *   3. locates the kinematic ground rigidbodies in the "sharedassets2.assets"
+ *      node (the 73 ground prefab templates the platform spawner instantiates)
+ *      and the "level2" node (7 pre-placed scene instances), and decompresses
+ *      ONLY the two 128 KB blocks that contain them (the ~600 MB asset stream
+ *      is never fully inflated);
+ *   4. verifies, at 80 known exact offsets, the 48-byte signature of each
+ *      ground rigidbody (body type + simulated flag + mass + drag + gravity
+ *      scale + material + interpolate + sleeping mode + collision detection —
+ *      every signature byte except the body type itself, which is checked
+ *      separately) and flips one int32 per ground: m_BodyType 1 (Kinematic)
+ *      -> 2 (Static). Script-moved objects (Creator, Remover, banderin), the
+ *      ammo box, casings and the guns are NOT touched.
+ *   5. re-serialises the bundle (changed blocks stored uncompressed, all other
  *      blocks byte-identical) and rebuilds the outer container.
+ *
+ * The signature bytes are identical for all grounds within a node (verified
+ * against this build), so the data below is one 48-byte hex suffix per node
+ * plus the byte offset of each ground rigidbody — compact and exact.
  *
  * Everything else (wasm, framework, other games) passes through untouched.
  * If ANY check fails, the original bytes are served unchanged — the game
  * runs exactly as before, just unfixed. The script never breaks the game.
+ * If the data file on the server is ever replaced with an already-patched
+ * build, the script detects that and does nothing (idempotent).
  *
  * Load it AFTER UnityLoader.js and BEFORE UnityLoader.instantiate(...) —
  * see index.html in this folder.
@@ -52,45 +74,124 @@
 
   var CONTAINER_SIG = "UnityWebData1.0\u0000"; // 16 bytes
   var BUNDLE_SIG = "UnityFS\u0000";            // 8 bytes
-  var TARGET_NODE = "sharedassets2.assets";
 
-  // m_CollisionDetection enum (Unity 2019.2, Rigidbody2D):
-  // 0 = Discrete, 1 = Continuous, 2 = Continuous Speculative.
-  // Serialized Rigidbody2D layout (64 bytes, verified against this build):
-  //   [0:4] m_GameObject.m_FileID      [4:12] m_GameObject.m_PathID (i64)
-  //   [12:16] m_BodyType (2 = Dynamic) [16:20] m_Simulated(bool)+UseFullKinematicContacts+UseAutoMass+pad
-  //   [20:24] m_Mass f32               [24:28] m_LinearDrag f32
-  //   [28:32] m_AngularDrag f32        [32:36] m_GravityScale f32
-  //   [36:48] m_Material PPtr          [48:52] m_Interpolate
-  //   [52:56] m_SleepingMode           [56:60] m_CollisionDetection  [60:64] m_Constraints
-  // Each entry below is the exact 56-byte pattern [pathID .. m_CollisionDetection]
-  // of one gun prefab, at its absolute offset in the bundle's uncompressed data
-  // stream (verified byte-for-byte against the repo's build). The patch flips
-  // the byte at PATTERN_CD_INDEX from 0x01 (Continuous) to 0x02 (Speculative).
-  var PATCHES = [
-    [596089305, "f90100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596089369, "fa0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596089433, "fb0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596089497, "fc0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596089561, "fd0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596089625, "fe0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596089689, "ff0100000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596089753, "000200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596089817, "010200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596089881, "020200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596089945, "030200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596090009, "040200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596090073, "050200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596090137, "060200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596090201, "070200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596090265, "080200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596090329, "090200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"],
-    [596090393, "0a0200000000000000000000010000000000803f00000000cdcc4c3e00004040000000000000000000000000000000000100000001000000"]
-  ];
-  var PATTERN_LEN = 56;        // bytes covered by each pattern
-  var CD_INDEX_IN_PATTERN = 52; // index of m_CollisionDetection's low byte
-  var CD_OLD = 0x01;           // Continuous (doesn't help vs kinematic bodies)
-  var CD_NEW = 0x02;           // Continuous Speculative (works vs everything)
+  // m_BodyType enum (Unity 2019.2 serialized Rigidbody2D):
+  // 0 = Dynamic, 1 = Kinematic, 2 = Static.
+  // m_CollisionDetection enum: 0 = Discrete, 1 = Continuous (swept),
+  // 2 = Continuous Speculative.
+  //
+  // Serialized Rigidbody2D layout (64 bytes, verified against this build via
+  // the full type tree):
+  //   [0:4]  m_GameObject.m_FileID       [4:12] m_GameObject.m_PathID (i64)
+  //   [12:16] m_BodyType                 [16:20] m_Simulated + flags
+  //   [20:24] m_Mass f32                 [24:28] m_LinearDrag f32
+  //   [28:32] m_AngularDrag f32          [32:36] m_GravityScale f32
+  //   [36:48] m_Material PPtr            [48:52] m_Interpolate
+  //   [52:56] m_SleepingMode             [56:60] m_CollisionDetection
+  //   [60:64] m_Constraints
+  //
+  // For each node below: byteStarts lists the file-relative byte offset of
+  // every kinematic ground Rigidbody2D component, and suffix is the exact
+  // 48-byte hex signature covering m_BodyType .. m_CollisionDetection
+  // (struct bytes [12:60]) shared by every ground in that node. The patch
+  // flips the int32 at struct [12:16] from 1 (Kinematic) to 2 (Static).
+  var PATCH_NODES = {
+ "sharedassets2.assets": {
+  "suffix": "01000000010000000000803f00000000cdcc4c3d0000803f00000000c800000000000000000000000100000000000000",
+  "byteStarts": [
+   567627472,
+   567627536,
+   567627600,
+   567627664,
+   567627792,
+   567627856,
+   567627920,
+   567627984,
+   567628048,
+   567628112,
+   567628176,
+   567628240,
+   567628304,
+   567628432,
+   567628496,
+   567628624,
+   567628688,
+   567628752,
+   567628816,
+   567628880,
+   567628944,
+   567629008,
+   567629072,
+   567629136,
+   567629328,
+   567629392,
+   567629456,
+   567629520,
+   567629584,
+   567629648,
+   567629712,
+   567629840,
+   567629904,
+   567629968,
+   567630032,
+   567630096,
+   567630160,
+   567630224,
+   567630288,
+   567630352,
+   567630416,
+   567630480,
+   567630544,
+   567630608,
+   567630672,
+   567630736,
+   567630800,
+   567630864,
+   567630928,
+   567630992,
+   567631056,
+   567631120,
+   567631184,
+   567631248,
+   567631312,
+   567631376,
+   567631440,
+   567631504,
+   567631568,
+   567631632,
+   567631696,
+   567631760,
+   567631824,
+   567631888,
+   567631952,
+   567632144,
+   567632208,
+   567632272,
+   567632336,
+   567632400,
+   567632464,
+   567632528,
+   567632592
+  ]
+ },
+ "level2": {
+  "suffix": "01000000010000000000803f00000000cdcc4c3d0000803f02000000c800000000000000000000000100000000000000",
+  "byteStarts": [
+   29704,
+   29896,
+   30024,
+   30088,
+   30216,
+   30280,
+   30408
+  ]
+ }
+};
+
+  var SUFFIX_LEN = 48;         // bytes covered by each suffix
+  var BT_LOW_BYTE = 0;         // m_BodyType int32 low byte within the suffix
+  var BT_KINEMATIC = 0x01;     // Kinematic (excludes the ground from swept CCD)
+  var BT_STATIC = 0x02;        // Static (identical collision, swept CCD applies)
 
   function hexToBytes(hex) {
     var out = new Uint8Array(hex.length / 2);
@@ -162,7 +263,7 @@
     return (b[o] << 8) | b[o + 1];
   }
   function wrU16BE(b, o, v) {
-    b[o] = (v >>> 8) & 0xFF; b[o + 1] = v & 0xFF;
+    b[o] = (v >>> 8) & 0xFF; b[o + 1] = (v >>> 16) & 0xFF;
   }
   function matches(b, o, str) {
     for (var i = 0; i < str.length; i++) {
@@ -247,7 +348,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Bundle patch: flip 18 gun rigidbodies to Continuous Speculative.    */
+  /* Bundle patch: flip all kinematic ground rigidbodies to Static.      */
   /* Returns the patched bundle, or null if nothing to do.               */
   /* ------------------------------------------------------------------ */
   function patchBundle(b) {
@@ -305,123 +406,143 @@
     var blockStart = new Array(nBlocks);
     var cum = 0;
     for (var bi = 0; bi < nBlocks; bi++) { blockStart[bi] = cum; cum += blocks[bi].usz; }
-
-    // locate the node holding the gun prefabs and validate patch offsets
-    var node = null;
-    for (var q = 0; q < nodes.length; q++) {
-      if (nodes[q].name === TARGET_NODE) { node = nodes[q]; break; }
-    }
-    if (!node || node.size <= 0) throw new Error("bundle: target node not found");
-    var minOff = Infinity, maxEnd = 0;
-    for (var pi = 0; pi < PATCHES.length; pi++) {
-      var off = PATCHES[pi][0];
-      if (off < node.off || off + PATTERN_LEN > node.off + node.size) {
-        throw new Error("bundle: patch offset outside " + TARGET_NODE);
+    function blockOf(streamOff) {
+      for (var fb = 0; fb < nBlocks; fb++) {
+        if (blockStart[fb] <= streamOff && streamOff < blockStart[fb] + blocks[fb].usz) return fb;
       }
-      if (off < minOff) minOff = off;
-      if (off + PATTERN_LEN > maxEnd) maxEnd = off + PATTERN_LEN;
+      throw new Error("bundle: offset " + streamOff + " not in any block");
     }
 
-    // decompress the blocks covering [minOff, maxEnd)
-    var firstBlk = -1, lastBlk = -1;
-    for (var fb = 0; fb < nBlocks; fb++) {
-      if (blockStart[fb] <= minOff && minOff < blockStart[fb] + blocks[fb].usz) firstBlk = fb;
-      if (blockStart[fb] < maxEnd && maxEnd <= blockStart[fb] + blocks[fb].usz) lastBlk = fb;
-    }
-    if (firstBlk < 0 || lastBlk < firstBlk) throw new Error("bundle: patch range not in any block");
-    var coveredStart = blockStart[firstBlk];
-    var coveredLen = 0;
-    for (var cb = firstBlk; cb <= lastBlk; cb++) coveredLen += blocks[cb].usz;
-    var blobStart = headerLen + cbis;
-    var pos = blobStart;
-    for (var sk = 0; sk < firstBlk; sk++) pos += blocks[sk].csz; // skip to firstBlk
-    var flat = new Uint8Array(coveredLen);
-    var fp = 0;
-    for (var db = firstBlk; db <= lastBlk; db++) {
-      var blk = blocks[db];
-      var chunk = b.subarray(pos, pos + blk.csz);
-      var ctype = blk.fl & 0x3F;
-      var dec;
-      if (ctype === 0) {
-        if (blk.csz !== blk.usz) throw new Error("bundle: bad uncompressed block");
-        dec = chunk;
-      } else if (ctype === 2 || ctype === 3) {
-        dec = lz4BlockDecompress(chunk, blk.usz);
-      } else {
-        throw new Error("bundle: unsupported block compression " + ctype);
+    // locate each target node and validate its ground offsets
+    var perNode = [];
+    for (var nodeName in PATCH_NODES) {
+      if (!PATCH_NODES.hasOwnProperty(nodeName)) continue;
+      var node = null;
+      for (var q = 0; q < nodes.length; q++) {
+        if (nodes[q].name === nodeName) { node = nodes[q]; break; }
       }
-      flat.set(dec, fp);
-      fp += blk.usz;
-      pos += blk.csz;
-    }
-
-    // verify all 18 signatures at their exact offsets
-    var alreadyPatched = 0;
-    var pats = new Array(PATCHES.length);
-    for (var vi = 0; vi < PATCHES.length; vi++) {
-      pats[vi] = hexToBytes(PATCHES[vi][1]);
-      var rel = PATCHES[vi][0] - coveredStart;
-      if (rel + PATTERN_LEN > flat.length) throw new Error("patch: offset beyond decompressed range");
-      for (var vb = 0; vb < PATTERN_LEN; vb++) {
-        if (vb === CD_INDEX_IN_PATTERN) continue; // checked below (may be pre-patched)
-        if (flat[rel + vb] !== pats[vi][vb]) {
-          throw new Error("patch: signature mismatch at offset " + PATCHES[vi][0] +
-            " byte " + vb + " (got " + flat[rel + vb] + " want " + pats[vi][vb] + ")");
+      if (!node || node.size <= 0) throw new Error("bundle: node not found: " + nodeName);
+      var cfg = PATCH_NODES[nodeName];
+      var firstBlk = Infinity, lastBlk = -1;
+      for (var pi = 0; pi < cfg.byteStarts.length; pi++) {
+        var structOff = node.off + cfg.byteStarts[pi]; // Rigidbody2D struct start
+        if (cfg.byteStarts[pi] < 0 || structOff + 64 > node.off + node.size) {
+          throw new Error("bundle: ground offset outside node " + nodeName);
         }
+        var b0 = blockOf(structOff + 12);
+        var b1 = blockOf(structOff + 12 + SUFFIX_LEN - 1);
+        if (b0 < firstBlk) firstBlk = b0;
+        if (b1 > lastBlk) lastBlk = b1;
       }
-      if (flat[rel + CD_INDEX_IN_PATTERN] === CD_NEW) alreadyPatched++;
-      else if (flat[rel + CD_INDEX_IN_PATTERN] !== CD_OLD) {
-        throw new Error("patch: unexpected collision detection value at " + PATCHES[vi][0]);
+      perNode.push({ name: nodeName, cfg: cfg, node: node, firstBlk: firstBlk, lastBlk: lastBlk });
+    }
+
+    // decompress the blocks each node needs (shared blocks decompressed once)
+    var blockCache = {};  // blockIndex -> Uint8Array (decompressed content)
+    var blobStart = headerLen + cbis;
+    function blobStartFor(ib) {
+      var pos = blobStart;
+      for (var sk = 0; sk < ib; sk++) pos += blocks[sk].csz;
+      return pos;
+    }
+    function ensureBlocks(first, last) {
+      for (var ib = first; ib <= last; ib++) {
+        if (blockCache[ib]) continue;
+        var blk = blocks[ib];
+        var chunk = b.subarray(blobStartFor(ib), blobStartFor(ib) + blk.csz);
+        var ctype = blk.fl & 0x3F;
+        var dec;
+        if (ctype === 0) {
+          if (blk.csz !== blk.usz) throw new Error("bundle: bad uncompressed block");
+          dec = new Uint8Array(chunk); // copy: we may write into it
+        } else if (ctype === 2 || ctype === 3) {
+          dec = lz4BlockDecompress(chunk, blk.usz);
+        } else {
+          throw new Error("bundle: unsupported block compression " + ctype);
+        }
+        blockCache[ib] = dec;
       }
     }
-    if (alreadyPatched === PATCHES.length) {
+    function readAbs(streamOff, len) {
+      var out = new Uint8Array(len);
+      for (var r = 0; r < len; r++) {
+        var ib = blockOf(streamOff + r);
+        if (!blockCache[ib]) throw new Error("bundle: read before decompress");
+        out[r] = blockCache[ib][streamOff + r - blockStart[ib]];
+      }
+      return out;
+    }
+    function writeAbs(streamOff, value) {
+      var ib = blockOf(streamOff);
+      if (!blockCache[ib]) throw new Error("bundle: write before decompress");
+      blockCache[ib][streamOff - blockStart[ib]] = value;
+    }
+
+    // verify all signatures; collect pending flips
+    var pendingFlips = [];   // absolute stream offsets to flip
+    var alreadyPatched = 0, totalGrounds = 0;
+    for (var pn = 0; pn < perNode.length; pn++) {
+      var nd = perNode[pn];
+      ensureBlocks(nd.firstBlk, nd.lastBlk);
+      var suffix = hexToBytes(nd.cfg.suffix);
+      if (suffix.length !== SUFFIX_LEN) throw new Error("patch: bad suffix length");
+      for (var vi = 0; vi < nd.cfg.byteStarts.length; vi++) {
+        var structOff = nd.node.off + nd.cfg.byteStarts[vi];
+        var sig = readAbs(structOff + 12, SUFFIX_LEN); // m_BodyType .. m_CollisionDetection
+        for (var vb = BT_LOW_BYTE + 1; vb < SUFFIX_LEN; vb++) {
+          if (sig[vb] !== suffix[vb]) {
+            throw new Error("patch: signature mismatch at offset " + structOff +
+              " byte " + vb + " (got " + sig[vb] + " want " + suffix[vb] + ")");
+          }
+        }
+        totalGrounds++;
+        if (sig[BT_LOW_BYTE] === BT_STATIC) alreadyPatched++;
+        else if (sig[BT_LOW_BYTE] === BT_KINEMATIC) pendingFlips.push(structOff + 12);
+        else throw new Error("patch: unexpected body type at offset " + structOff);
+      }
+    }
+    if (totalGrounds === 0) return null; // nothing configured — no-op
+    if (alreadyPatched === totalGrounds) {
       return null; // already fixed — serve original bytes unchanged
     }
-    if (alreadyPatched !== 0) throw new Error("patch: build appears half-patched");
 
-    // apply the 18 byte flips and record which blocks changed
-    var changedBlocks = {};
-    for (var ai = 0; ai < PATCHES.length; ai++) {
-      var aRel = PATCHES[ai][0] - coveredStart;
-      flat[aRel + CD_INDEX_IN_PATTERN] = CD_NEW;
-      for (var ab = firstBlk; ab <= lastBlk; ab++) {
-        var a0 = blockStart[ab] - coveredStart;
-        if (aRel + CD_INDEX_IN_PATTERN >= a0 && aRel + CD_INDEX_IN_PATTERN < a0 + blocks[ab].usz) {
-          changedBlocks[ab] = true;
-          break;
-        }
-      }
+    // apply the flips (one int32 low byte per ground: kinematic -> static)
+    for (var fi = 0; fi < pendingFlips.length; fi++) {
+      writeAbs(pendingFlips[fi], BT_STATIC);
+    }
+
+    // blocks that were modified
+    var changed = {};
+    for (var ci = 0; ci < pendingFlips.length; ci++) {
+      changed[blockOf(pendingFlips[ci])] = true;
     }
 
     // rebuild blocksInfo: changed blocks become stored/uncompressed
     var newBlocksInfo = new Uint8Array(blocksInfo.length);
     newBlocksInfo.set(blocksInfo);
     var wp = 16 + 4;
+    var delta = 0;
     for (var wb = 0; wb < nBlocks; wb++) {
-      if (changedBlocks[wb]) {
+      if (changed[wb]) {
         wrU32BE(newBlocksInfo, wp, blocks[wb].usz);            // usz
         wrU32BE(newBlocksInfo, wp + 4, blocks[wb].usz);        // csz = usz (stored)
         wrU16BE(newBlocksInfo, wp + 8, blocks[wb].fl & ~0x3F); // compression none
+        delta += blocks[wb].usz - blocks[wb].csz;
       }
       wp += 10;
     }
 
     // rebuild bundle file
-    var delta = 0;
-    for (var dc = firstBlk; dc <= lastBlk; dc++) {
-      if (changedBlocks[dc]) delta += blocks[dc].usz - blocks[dc].csz;
-    }
     var total = headerLen + newBlocksInfo.length + (b.length - blobStart) + delta;
     var out = new Uint8Array(total);
     out.set(b.subarray(0, headerLen), 0);        // header (patched below)
     out.set(newBlocksInfo, headerLen);           // blocksInfo, uncompressed
     var op = headerLen + newBlocksInfo.length;
-    pos = blobStart;
+    var pos = blobStart;
     for (var ob = 0; ob < nBlocks; ob++) {
       var oblk = blocks[ob];
-      if (changedBlocks[ob]) {
-        var offInFlat = blockStart[ob] - coveredStart;
-        out.set(flat.subarray(offInFlat, offInFlat + oblk.usz), op);
+      if (changed[ob]) {
+        out.set(blockCache[ob], op);
         op += oblk.usz;
         pos += oblk.csz;
       } else {
@@ -448,14 +569,27 @@
   /* ------------------------------------------------------------------ */
   function tryPatchDataFile(u8) {
     if (!(u8 instanceof Uint8Array) || u8.length < 64) return null;
-    var c = parseContainer(u8);
-    if (!c) return null; // not a UnityWebData container
+    var c;
+    try {
+      c = parseContainer(u8);
+    } catch (e) {
+      return null; // not a well-formed UnityWebData container
+    }
+    if (!c) return null;
     var i, entry = null;
     for (i = 0; i < c.entries.length; i++) {
       if (c.entries[i].name === "data.unity3d") { entry = c.entries[i]; break; }
     }
     if (!entry) return null;
-    var patched = patchBundle(entry.data);
+    var patched;
+    try {
+      patched = patchBundle(entry.data);
+    } catch (e) {
+      if (typeof console !== "undefined" && console.warn) {
+        console.warn("[GunSpin fix] patch error — serving original bytes", e);
+      }
+      return null;
+    }
     if (!patched) return null;
     entry.size = patched.length;
     entry.data = patched;
@@ -465,6 +599,11 @@
   /* ------------------------------------------------------------------ */
   /* Install the UnityLoader.Compression.decompress wrapper.             */
   /* ------------------------------------------------------------------ */
+  var GROUND_COUNT = 0;
+  for (var gk in PATCH_NODES) {
+    if (PATCH_NODES.hasOwnProperty(gk)) GROUND_COUNT += PATCH_NODES[gk].byteStarts.length;
+  }
+
   function install(w) {
     var UL = w.UnityLoader;
     if (!UL || !UL.Compression || typeof UL.Compression.decompress !== "function") {
@@ -481,12 +620,12 @@
         if (w.console) w.console.warn("[GunSpin fix] patch error — serving original bytes", e);
       }
       if (patched) {
-        if (w.console) w.console.log("[GunSpin fix] Arma1..Arma18 -> Continuous Speculative CCD applied (no more ground drop-out, original 50 Hz feel preserved)");
+        if (w.console) w.console.log("[GunSpin fix] " + GROUND_COUNT + " ground bodies -> Static; gun's swept CCD now engages at any speed (no tunnel, no speed cap)");
       }
       return orig.call(UL.Compression, data, cb);
     };
     UL.Compression.__gunSpinFixInstalled = true;
-    if (w.console) w.console.log("[GunSpin fix] installed");
+    if (w.console) w.console.log("[GunSpin fix] installed (v3: static grounds)");
     return true;
   }
 
