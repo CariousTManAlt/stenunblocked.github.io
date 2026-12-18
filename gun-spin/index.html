@@ -48,13 +48,15 @@
       ====================================================================
       gunspin-lite.js (loaded just before instantiate) auto-engages on
       devices reporting <= 4 GB RAM (typical Chromebook): clamps
-      devicePixelRatio to 1 and caps the canvas to a centred 1024x576
-      box. On a 1366x768 Chromebook that is ~44% fewer pixels to
-      allocate and fill every frame — it frees RAM AND lets the frame
-      loop run at its maximum rate (requestAnimationFrame is NOT
-      throttled; the lighter GPU load is what buys the fps). Game
-      speed, physics timing and the tunnel fix are unaffected. Force it
-      with ?lite=1, disable it with ?lite=0. See PATCH_NOTES.md.
+      devicePixelRatio to 1 and caps the canvas to a centred, VIEWPORT-FIT
+      1024x576 box (width = min(100%, 1024px, (100vh - 170px) * 16/9)), so
+      the footer — with the fullscreen button — always stays on screen. On
+      a 1366x768 Chromebook that is still ~44% fewer pixels to allocate
+      and fill every frame — it frees RAM AND lets the frame loop run at
+      its maximum rate (requestAnimationFrame is NOT throttled; the
+      lighter GPU load is what buys the fps). Game speed, physics timing
+      and the tunnel fix are unaffected. Force it with ?lite=1, disable it
+      with ?lite=0. See PATCH_NOTES.md.
 
       ====================================================================
       FULLSCREEN — real enter/exit toggle + F key (gunspin-fullscreen.js)
@@ -62,7 +64,14 @@
       gunspin-fullscreen.js replaces the stock footer button (which
       could only ENTER fullscreen via Unity's SetFullscreen(1) — the
       only way out was Esc) with a proper toggle: the footer button AND
-      the F key now enter and exit fullscreen. While fullscreen, its
+      the F key now enter and exit fullscreen. It ALSO adds an
+      ALWAYS-VISIBLE "Fullscreen (F)" button pinned to the top-right
+      corner of the game canvas itself: on short screens the footer can
+      sit below the bottom edge of the window (that is why the fullscreen
+      button was effectively invisible on a Chromebook), and the overlay
+      button guarantees fullscreen is always reachable. It lives inside
+      #gameContainer, so it keeps working while fullscreen too — its
+      label flips to "Exit fullscreen (F)". While fullscreen, its
       stylesheet makes the canvas fill the whole screen — it overrides
       lite mode's 1024x576 cap, which would otherwise still box the
       game in the middle of a fullscreen page. lite mode's DPR clamp
