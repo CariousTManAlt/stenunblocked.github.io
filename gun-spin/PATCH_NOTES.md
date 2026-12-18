@@ -24,6 +24,14 @@
   loop left uncapped (maximum fps). It does not interact with the tunnel fix:
   physics still ticks at the original fixed 50 Hz and swept CCD covers whole
   physics steps regardless of frame rate.
+- **fullscreen** — `gunspin-fullscreen.js` adds a real fullscreen **toggle**:
+  the footer button and the **F key** now enter AND exit fullscreen (the stock
+  button could only enter via Unity's `SetFullscreen(1)`; Esc was the only way
+  out). While fullscreen, its stylesheet makes the canvas fill the whole
+  screen — overriding lite mode's 1024×576 cap, which would otherwise still
+  box the game inside a fullscreen page. Lite mode's DPR clamp stays active in
+  fullscreen, so the maximum-fps behaviour is preserved. Pure loading-layer
+  change: no game data, physics or tunnel-fix interaction.
 
 ## What was actually wrong
 
@@ -156,15 +164,48 @@ Everything is ES5, wrapped in try/catch, and loaded before
 `UnityLoader.instantiate`. To remove lite mode entirely, delete the
 `<script src="gunspin-lite.js"></script>` line from `index.html`.
 
+## Fullscreen mode (`gunspin-fullscreen.js`)
+
+The stock Unity footer button could only **enter** fullscreen
+(`gameInstance.SetFullscreen(1)`) — the only way out was Esc. This feature
+replaces it with a proper toggle:
+
+- **Footer button** (`GunSpinFullscreen.toggle()`, with a fallback to Unity's
+  stock `SetFullscreen(1)` if the script ever fails to load) and the
+  **F key** both enter and exit fullscreen.
+- A `fullscreenchange` listener tracks the real state, so exits triggered by
+  Esc, F11 or the browser UI are handled cleanly too.
+- While fullscreen, an injected stylesheet forces the container to
+  `100vw × 100vh` with `:fullscreen` / `:-webkit-full-screen` rules. This
+  **overrides lite mode's 1024×576 `!important` cap** — without it, the game
+  would stay boxed at 1024×576 in the middle of a fullscreen page whenever
+  lite mode is on (specificity: `#gameContainer:fullscreen` beats
+  `#gameContainer`, and the rule also loads after lite's).
+- Lite mode's DPR clamp stays active in fullscreen, so fullscreen renders at
+  CSS-pixel resolution (e.g. 1366×768 on a Chromebook) — the maximum-fps
+  behaviour is preserved rather than traded away for extra sharpness.
+- Vendor-prefixed fallbacks (`webkitRequestFullscreen`, etc.) cover older
+  Chrome/Safari-based browsers. Everything is ES5 in try/catch and fail-safe:
+  if the script errors, the footer button falls back to the stock behaviour.
+
+To remove the fullscreen feature entirely, delete the
+`<script src="gunspin-fullscreen.js"></script>` line from `index.html` and
+restore the footer button's `onclick="gameInstance.SetFullscreen(1)"`.
+
 ## What was changed in this folder
 
 - `gunspin-tunnel-fix.js` — **the tunnel fix, v3** (patches the 80 kinematic
   ground rigidbodies to Static at load time; the guns are no longer patched).
 - `gunspin-lite.js` — **lite mode** for low-RAM devices: DPR clamp + canvas
   cap for RAM savings, frame loop left uncapped for maximum fps.
+- `gunspin-fullscreen.js` — **fullscreen feature**: footer button + F key
+  toggle (enter/exit), fullscreen stylesheet that overrides lite mode's
+  canvas cap while fullscreen, state tracking, vendor fallbacks.
 - `index.html` — loads `gunspin-tunnel-fix.js` after `UnityLoader.js`, loads
-  `gunspin-lite.js` before `UnityLoader.instantiate(...)`; documentation
-  comment updated. No other behaviour change.
+  `gunspin-lite.js` before `UnityLoader.instantiate(...)`, loads
+  `gunspin-fullscreen.js` after lite mode; footer fullscreen button now calls
+  `GunSpinFullscreen.toggle()` (with stock fallback) and shows a tooltip;
+  documentation comment updated. No other behaviour change.
 - `PATCH_NOTES.md` — this file.
 - `GunSpin WebGL FinalVersion.data.unityweb`,
   `GunSpin WebGL FinalVersion.wasm.code.unityweb`,
@@ -215,4 +256,7 @@ The v3 patch changes exactly 80 bytes inside the in-memory data file and
 nothing else. Deleting the `<script src="gunspin-tunnel-fix.js"></script>`
 line from `index.html` restores the stock game completely; deleting the
 `<script src="gunspin-lite.js"></script>` line additionally restores full
-resolution and frame rate.
+resolution and frame rate; deleting the
+`<script src="gunspin-fullscreen.js"></script>` line and restoring the
+footer button's stock `onclick="gameInstance.SetFullscreen(1)"` removes the
+fullscreen feature.
